@@ -38,7 +38,7 @@ def create_app(
 
     lazy_store_cache: dict[str, StatsStore] = {}
     last_recorded_stats: dict[int, dict] = {}
-    active_hint_rounds: OrderedDict[str, dict] = OrderedDict()
+    active_rounds: OrderedDict[str, dict] = OrderedDict()
     max_tracked_rounds = 500
 
     def get_store() -> StatsStore:
@@ -91,9 +91,13 @@ def create_app(
 
         poem = service.pick_random_poem(exclude_id=exclude_id)
         round_id = uuid.uuid4().hex
-        active_hint_rounds[round_id] = {"poem_id": poem.id, "used": False}
-        while len(active_hint_rounds) > max_tracked_rounds:
-            active_hint_rounds.popitem(last=False)
+        active_rounds[round_id] = {
+            "poem_id": poem.id,
+            "hint_used": False,
+            "submitted": False,
+        }
+        while len(active_rounds) > max_tracked_rounds:
+            active_rounds.popitem(last=False)
 
         data = poem.to_prompt_dict()
         data["round_id"] = round_id
@@ -109,12 +113,14 @@ def create_app(
 
         round_id = payload.get("round_id") if isinstance(payload, dict) else None
         if round_id is not None:
-            if not isinstance(round_id, str) or round_id not in active_hint_rounds:
+            if not isinstance(round_id, str) or round_id not in active_rounds:
                 return jsonify({"error": "Invalid or expired 'round_id'."}), 400
-            round_state = active_hint_rounds[round_id]
+            round_state = active_rounds[round_id]
             if round_state["poem_id"] != poem_id:
                 return jsonify({"error": "'round_id' does not match the requested poem."}), 400
-            if round_state["used"]:
+            if round_state["submitted"]:
+                return jsonify({"error": "当前诗词已提交核对，无法再使用提示。"}), 409
+            if round_state["hint_used"]:
                 return jsonify({"error": "每首诗最多只能使用一次提示。"}), 409
 
         try:
@@ -123,7 +129,7 @@ def create_app(
             return jsonify({"error": f"Poem {poem_id} not found."}), 404
 
         if round_id is not None:
-            active_hint_rounds[round_id]["used"] = True
+            active_rounds[round_id]["hint_used"] = True
 
         return jsonify(hint.to_dict())
 
@@ -137,10 +143,23 @@ def create_app(
         if not isinstance(raw_answer, str):
             return jsonify({"error": "'answer' must be a string."}), 400
 
+        round_id = payload.get("round_id")
+        if round_id is not None:
+            if not isinstance(round_id, str) or round_id not in active_rounds:
+                return jsonify({"error": "Invalid or expired 'round_id'."}), 400
+            round_state = active_rounds[round_id]
+            if round_state["poem_id"] != poem_id:
+                return jsonify({"error": "'round_id' does not match the requested poem."}), 400
+            if round_state["submitted"]:
+                return jsonify({"error": "每首诗只能提交核对一次，请点击下一首继续。"}), 409
+
         try:
             result = service.evaluate(poem_id, raw_answer)
         except KeyError:
             return jsonify({"error": f"Poem {poem_id} not found."}), 404
+
+        if round_id is not None:
+            active_rounds[round_id]["submitted"] = True
 
         response_data = result.to_dict()
         poem_stats = last_recorded_stats.get(poem_id) or get_store().get_poem_stats(result.header)

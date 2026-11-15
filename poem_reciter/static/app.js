@@ -2,6 +2,7 @@
     let currentPoem = null;
     let currentGroupBy = "poem";
     let hintUsed = false;
+    let hasSubmitted = false;
     let hintTimeoutId = null;
     let hintCountdownIntervalId = null;
 
@@ -106,7 +107,7 @@
     }
 
     async function requestHint() {
-        if (!currentPoem || hintUsed || !hintBtn) {
+        if (!currentPoem || hintUsed || hasSubmitted || !hintBtn) {
             return;
         }
 
@@ -185,12 +186,15 @@
 
     async function loadRandomPoem() {
         submitBtn.disabled = true;
+        submitBtn.textContent = "提交核对";
         nextBtn.disabled = true;
         if (hintBtn) {
             hintBtn.disabled = true;
         }
         hideHintBox();
         hintUsed = false;
+        hasSubmitted = false;
+        answerInput.readOnly = false;
         resetResultView();
 
         let loadedOk = false;
@@ -214,10 +218,12 @@
             poemHeaderEl.textContent = "加载失败，请刷新页面重试";
             poemMetaEl.textContent = "";
         } finally {
-            submitBtn.disabled = false;
             nextBtn.disabled = false;
-            if (hintBtn && loadedOk) {
-                hintBtn.disabled = false;
+            if (loadedOk) {
+                submitBtn.disabled = false;
+                if (hintBtn) {
+                    hintBtn.disabled = false;
+                }
             }
         }
     }
@@ -226,24 +232,41 @@
         if (event) {
             event.preventDefault();
         }
-        if (!currentPoem) {
+        if (!currentPoem || hasSubmitted) {
             return;
         }
 
         submitBtn.disabled = true;
         try {
+            const payload = { answer: answerInput.value };
+            if (currentPoem.round_id) {
+                payload.round_id = currentPoem.round_id;
+            }
             const response = await fetch(`/api/poems/${currentPoem.id}/check`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ answer: answerInput.value }),
+                body: JSON.stringify(payload),
             });
+            if (response.status === 409) {
+                hasSubmitted = true;
+                submitBtn.textContent = "已提交";
+                answerInput.readOnly = true;
+                if (hintBtn) {
+                    hintBtn.disabled = true;
+                }
+                return;
+            }
             if (!response.ok) {
                 throw new Error(`HTTP ${response.status}`);
             }
             const result = await response.json();
-            if (hintUsed) {
-                hideHintBox();
-                if (hintBtn) {
+            hasSubmitted = true;
+            submitBtn.textContent = "已提交";
+            answerInput.readOnly = true;
+            hideHintBox();
+            if (hintBtn) {
+                hintBtn.disabled = true;
+                if (hintUsed) {
                     hintBtn.textContent = "已用提示";
                 }
             }
@@ -253,12 +276,12 @@
             }
             renderResult(result);
             loadStats();
+            nextBtn.focus();
         } catch (err) {
+            submitBtn.disabled = false;
             resultSection.classList.remove("hidden");
             resultBanner.className = "result-banner incorrect";
             resultBanner.textContent = "提交核对失败，请重试。";
-        } finally {
-            submitBtn.disabled = false;
         }
     }
 

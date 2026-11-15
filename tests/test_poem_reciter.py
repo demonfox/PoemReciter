@@ -195,6 +195,36 @@ class TestFlaskApp(unittest.TestCase):
         )
         self.assertEqual(second_hint.status_code, 409)
 
+    def test_check_poem_allows_only_once_per_round(self):
+        random_resp = self.client.get("/api/poems/random")
+        poem_data = random_resp.get_json()
+        poem_id = poem_data["id"]
+        round_id = poem_data["round_id"]
+
+        first_check = self.client.post(
+            f"/api/poems/{poem_id}/check",
+            json={"answer": "随便写一句", "round_id": round_id},
+        )
+        self.assertEqual(first_check.status_code, 200)
+        self.assertEqual(first_check.get_json()["poem_stats"]["attempt_count"], 1)
+
+        # Duplicate submission on the same round must be rejected and not recorded
+        second_check = self.client.post(
+            f"/api/poems/{poem_id}/check",
+            json={"answer": "看完答案再改一次", "round_id": round_id},
+        )
+        self.assertEqual(second_check.status_code, 409)
+
+        # Requesting a hint after already submitting must also be rejected
+        hint_after_submit = self.client.post(
+            f"/api/poems/{poem_id}/hint",
+            json={"round_id": round_id},
+        )
+        self.assertEqual(hint_after_submit.status_code, 409)
+
+        stats = self.client.get("/api/stats?group_by=poem&recited_only=1").get_json()
+        self.assertEqual(stats["summary"]["attempt_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
