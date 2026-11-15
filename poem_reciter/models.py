@@ -91,3 +91,27 @@ class EvaluationResult:
             data["poem_stats"] = self.poem_stats
         return data
 
+
+@dataclass(frozen=True)
+class PoemHint:
+    """Masked hint for a poem with a random subset of characters revealed."""
+    poem_id: int
+    header: str
+    hint_text: str
+    hint_lines: List[List[dict]] = field(default_factory=list)
+    total_chars: int = 0
+    revealed_chars: int = 0
+    duration_seconds: int = 5
+
+    def to_dict(self) -> dict:
+        return {
+            "poem_id": self.poem_id,
+            "header": self.header,
+            "hint_text": self.hint_text,
+            "hint_lines": self.hint_lines,
+            "total_chars": self.total_chars,
+            "revealed_chars": self.revealed_chars,
+            "duration_seconds": self.duration_seconds,
+        }
+
+

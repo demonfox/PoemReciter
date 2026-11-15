@@ -1,12 +1,20 @@
 (() => {
     let currentPoem = null;
     let currentGroupBy = "poem";
+    let hintUsed = false;
+    let hintTimeoutId = null;
+    let hintCountdownIntervalId = null;
 
     const poemHeaderEl = document.getElementById("poem-header");
     const poemMetaEl = document.getElementById("poem-meta");
+    const hintBoxEl = document.getElementById("hint-box");
+    const hintLabelEl = document.getElementById("hint-label");
+    const hintCountdownEl = document.getElementById("hint-countdown");
+    const hintContentEl = document.getElementById("hint-content");
     const reciteForm = document.getElementById("recite-form");
     const answerInput = document.getElementById("answer-input");
     const submitBtn = document.getElementById("submit-btn");
+    const hintBtn = document.getElementById("hint-btn");
     const nextBtn = document.getElementById("next-btn");
     const resultSection = document.getElementById("result-section");
     const resultBanner = document.getElementById("result-banner");
@@ -47,6 +55,121 @@
         return parts.join(" · ");
     }
 
+    function clearHintTimers() {
+        if (hintTimeoutId !== null) {
+            clearTimeout(hintTimeoutId);
+            hintTimeoutId = null;
+        }
+        if (hintCountdownIntervalId !== null) {
+            clearInterval(hintCountdownIntervalId);
+            hintCountdownIntervalId = null;
+        }
+    }
+
+    function hideHintBox() {
+        clearHintTimers();
+        if (hintBoxEl) {
+            hintBoxEl.classList.add("hidden");
+        }
+        if (hintContentEl) {
+            hintContentEl.innerHTML = "";
+        }
+        if (hintCountdownEl) {
+            hintCountdownEl.textContent = "";
+        }
+    }
+
+    function renderHintContent(hintData) {
+        if (!hintContentEl) {
+            return;
+        }
+        hintContentEl.innerHTML = "";
+        if (Array.isArray(hintData.hint_lines) && hintData.hint_lines.length > 0) {
+            for (const lineTokens of hintData.hint_lines) {
+                const lineDiv = document.createElement("div");
+                lineDiv.className = "hint-line";
+                for (const token of lineTokens) {
+                    const span = document.createElement("span");
+                    if (token.type === "revealed") {
+                        span.className = "hint-char-revealed";
+                    } else if (token.type === "masked") {
+                        span.className = "hint-char-masked";
+                    }
+                    span.textContent = token.char;
+                    lineDiv.appendChild(span);
+                }
+                hintContentEl.appendChild(lineDiv);
+            }
+        } else if (hintData.hint_text) {
+            hintContentEl.textContent = hintData.hint_text;
+        }
+    }
+
+    async function requestHint() {
+        if (!currentPoem || hintUsed || !hintBtn) {
+            return;
+        }
+
+        hintUsed = true;
+        hintBtn.disabled = true;
+        hintBtn.textContent = "获取提示…";
+
+        try {
+            const payload = currentPoem.round_id ? { round_id: currentPoem.round_id } : {};
+            const response = await fetch(`/api/poems/${currentPoem.id}/hint`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload),
+            });
+
+            if (response.status === 409) {
+                hintBtn.textContent = "已用提示";
+                return;
+            }
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+
+            const hintData = await response.json();
+            const durationSec = hintData.duration_seconds || 5;
+
+            if (hintLabelEl) {
+                hintLabelEl.textContent = `提示（显示 ${hintData.revealed_chars}/${hintData.total_chars} 字）`;
+            }
+            renderHintContent(hintData);
+            if (hintBoxEl) {
+                hintBoxEl.classList.remove("hidden");
+            }
+
+            let remaining = durationSec;
+            const updateCountdownUI = () => {
+                if (hintCountdownEl) {
+                    hintCountdownEl.textContent = `${remaining} 秒后消失`;
+                }
+                hintBtn.textContent = `提示（${remaining}s）`;
+            };
+            updateCountdownUI();
+
+            hintCountdownIntervalId = setInterval(() => {
+                remaining -= 1;
+                if (remaining > 0) {
+                    updateCountdownUI();
+                }
+            }, 1000);
+
+            hintTimeoutId = setTimeout(() => {
+                hideHintBox();
+                hintBtn.textContent = "已用提示";
+            }, durationSec * 1000);
+
+            answerInput.focus();
+        } catch (err) {
+            hintUsed = false;
+            hintBtn.disabled = false;
+            hintBtn.textContent = "提示";
+        }
+    }
+
     function resetResultView() {
         resultSection.classList.add("hidden");
         poemRollingStatsEl.classList.add("hidden");
@@ -63,8 +186,14 @@
     async function loadRandomPoem() {
         submitBtn.disabled = true;
         nextBtn.disabled = true;
+        if (hintBtn) {
+            hintBtn.disabled = true;
+        }
+        hideHintBox();
+        hintUsed = false;
         resetResultView();
 
+        let loadedOk = false;
         const query = currentPoem ? `?exclude=${encodeURIComponent(currentPoem.id)}` : "";
         try {
             const response = await fetch(`/api/poems/random${query}`);
@@ -72,10 +201,14 @@
                 throw new Error(`HTTP ${response.status}`);
             }
             currentPoem = await response.json();
+            loadedOk = true;
             poemHeaderEl.textContent = currentPoem.header;
             poemMetaEl.textContent = formatPoemPromptMeta(currentPoem);
             answerInput.value = "";
             answerInput.rows = Math.max(4, Math.min(12, (currentPoem.line_count || 4) + 1));
+            if (hintBtn) {
+                hintBtn.textContent = "提示";
+            }
             answerInput.focus();
         } catch (err) {
             poemHeaderEl.textContent = "加载失败，请刷新页面重试";
@@ -83,6 +216,9 @@
         } finally {
             submitBtn.disabled = false;
             nextBtn.disabled = false;
+            if (hintBtn && loadedOk) {
+                hintBtn.disabled = false;
+            }
         }
     }
 
@@ -105,6 +241,12 @@
                 throw new Error(`HTTP ${response.status}`);
             }
             const result = await response.json();
+            if (hintUsed) {
+                hideHintBox();
+                if (hintBtn) {
+                    hintBtn.textContent = "已用提示";
+                }
+            }
             if (result.poem_stats && currentPoem) {
                 currentPoem.poem_stats = result.poem_stats;
                 poemMetaEl.textContent = formatPoemPromptMeta(currentPoem);
@@ -303,6 +445,9 @@
     }
 
     reciteForm.addEventListener("submit", submitAnswer);
+    if (hintBtn) {
+        hintBtn.addEventListener("click", requestHint);
+    }
     nextBtn.addEventListener("click", loadRandomPoem);
 
     answerInput.addEventListener("keydown", (event) => {

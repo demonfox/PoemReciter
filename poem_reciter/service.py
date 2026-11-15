@@ -3,7 +3,7 @@ from itertools import zip_longest
 import random
 from typing import Callable, List, Optional
 
-from poem_reciter.models import EvaluationResult, LineComparison, Poem
+from poem_reciter.models import EvaluationResult, LineComparison, Poem, PoemHint
 from poem_reciter.repository import PoemRepository, extract_poem_chars, normalize_poem_text
 
 AttemptListener = Callable[[EvaluationResult], None]
@@ -79,6 +79,63 @@ class ReciterService:
             if candidates:
                 poems = candidates
         return random.choice(poems)
+
+    def generate_hint(
+        self,
+        poem_id: int,
+        reveal_ratio: float = 0.25,
+        mask_char: str = "□",
+        duration_seconds: int = 5,
+        rng: Optional[random.Random] = None,
+    ) -> PoemHint:
+        """Generate a masked hint revealing approximately `reveal_ratio` of substantive characters."""
+        poem = self.repository.get_by_id(poem_id)
+        if poem is None:
+            raise KeyError(f"Poem with id {poem_id} not found.")
+
+        lines = poem.lines
+        substantive_positions: List[tuple[int, int]] = []
+        for line_idx, line in enumerate(lines):
+            for char_idx, ch in enumerate(line):
+                if extract_poem_chars(ch):
+                    substantive_positions.append((line_idx, char_idx))
+
+        total_chars = len(substantive_positions)
+        if total_chars == 0 or reveal_ratio <= 0:
+            reveal_count = 0
+        else:
+            reveal_count = min(total_chars, max(1, round(total_chars * reveal_ratio)))
+
+        chooser = rng if rng is not None else random
+        revealed_set = set(chooser.sample(substantive_positions, reveal_count))
+
+        hint_lines: List[List[dict]] = []
+        masked_line_strings: List[str] = []
+        for line_idx, line in enumerate(lines):
+            tokens: List[dict] = []
+            chars_out: List[str] = []
+            for char_idx, ch in enumerate(line):
+                if not extract_poem_chars(ch):
+                    tokens.append({"char": ch, "type": "punct"})
+                    chars_out.append(ch)
+                elif (line_idx, char_idx) in revealed_set:
+                    tokens.append({"char": ch, "type": "revealed"})
+                    chars_out.append(ch)
+                else:
+                    tokens.append({"char": mask_char, "type": "masked"})
+                    chars_out.append(mask_char)
+            hint_lines.append(tokens)
+            masked_line_strings.append("".join(chars_out))
+
+        return PoemHint(
+            poem_id=poem.id,
+            header=poem.header,
+            hint_text="\n".join(masked_line_strings),
+            hint_lines=hint_lines,
+            total_chars=total_chars,
+            revealed_chars=reveal_count,
+            duration_seconds=duration_seconds,
+        )
 
     def evaluate(self, poem_id: int, raw_answer: str) -> EvaluationResult:
         poem = self.repository.get_by_id(poem_id)

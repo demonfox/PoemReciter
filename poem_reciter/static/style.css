@@ -161,6 +161,63 @@ body {
     background-color: #f3efe6;
 }
 
+.btn-hint {
+    background-color: #fbf6eb;
+    color: #7c581e;
+    border-color: #e6d3ad;
+}
+
+.btn-hint:hover:not(:disabled) {
+    background-color: #f5ebd4;
+    border-color: #d9be89;
+}
+
+.hint-box {
+    margin-bottom: 1.1rem;
+    padding: 0.9rem 1.05rem;
+    background-color: #fdfaf2;
+    border: 1px dashed #dcc596;
+    border-radius: 8px;
+}
+
+.hint-box-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0.55rem;
+    font-size: 0.85rem;
+    color: #7c581e;
+}
+
+.hint-label {
+    font-weight: 600;
+}
+
+.hint-countdown {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+}
+
+.hint-content {
+    font-family: var(--font-serif);
+    font-size: 1.15rem;
+    line-height: 1.85;
+    letter-spacing: 0.08em;
+}
+
+.hint-line {
+    min-height: 1.85em;
+}
+
+.hint-char-revealed {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+.hint-char-masked {
+    color: #c9c0b1;
+}
+
 .hidden {
     display: none !important;
 }

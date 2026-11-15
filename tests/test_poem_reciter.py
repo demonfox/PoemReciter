@@ -1,4 +1,5 @@
 from pathlib import Path
+import random
 import tempfile
 import unittest
 
@@ -101,6 +102,29 @@ class TestRepositoryAndService(unittest.TestCase):
         self.assertEqual(len(pr.poems), 100)
         self.assertIn(pr.poemName, pr.poems)
 
+    def test_generate_hint_reveals_about_quarter_of_chars(self):
+        # Poem 51: 登飞来峰 (4 lines x 7 chars = 28 chars -> 25% is 7 chars)
+        poem = self.service.get_poem(51)
+        hint = self.service.generate_hint(51, rng=random.Random(42))
+        self.assertEqual(hint.total_chars, 28)
+        self.assertEqual(hint.revealed_chars, 7)
+        self.assertEqual(hint.duration_seconds, 5)
+
+        hint_lines = hint.hint_text.split("\n")
+        self.assertEqual(len(hint_lines), 4)
+        revealed_count = 0
+        masked_count = 0
+        for exp_line, h_line in zip(poem.lines, hint_lines):
+            self.assertEqual(len(exp_line), len(h_line))
+            for exp_ch, h_ch in zip(exp_line, h_line):
+                if h_ch == "□":
+                    masked_count += 1
+                else:
+                    self.assertEqual(h_ch, exp_ch)
+                    revealed_count += 1
+        self.assertEqual(revealed_count, 7)
+        self.assertEqual(masked_count, 21)
+
 
 @unittest.skipUnless(HAS_FLASK, "Flask is not installed in the current Python environment")
 class TestFlaskApp(unittest.TestCase):
@@ -143,6 +167,33 @@ class TestFlaskApp(unittest.TestCase):
         )
         self.assertEqual(wrong_resp.status_code, 200)
         self.assertFalse(wrong_resp.get_json()["is_correct"])
+
+    def test_hint_endpoint_allows_only_once_per_round(self):
+        random_resp = self.client.get("/api/poems/random")
+        self.assertEqual(random_resp.status_code, 200)
+        poem_data = random_resp.get_json()
+        poem_id = poem_data["id"]
+        round_id = poem_data["round_id"]
+
+        first_hint = self.client.post(
+            f"/api/poems/{poem_id}/hint",
+            json={"round_id": round_id},
+        )
+        self.assertEqual(first_hint.status_code, 200)
+        hint_json = first_hint.get_json()
+        self.assertEqual(hint_json["poem_id"], poem_id)
+        self.assertEqual(hint_json["duration_seconds"], 5)
+        self.assertEqual(
+            hint_json["revealed_chars"],
+            max(1, round(hint_json["total_chars"] * 0.25)),
+        )
+
+        # Second hint request for the same poem round must be rejected
+        second_hint = self.client.post(
+            f"/api/poems/{poem_id}/hint",
+            json={"round_id": round_id},
+        )
+        self.assertEqual(second_hint.status_code, 409)
 
 
 if __name__ == "__main__":

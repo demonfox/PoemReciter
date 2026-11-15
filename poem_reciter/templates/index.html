@@ -20,6 +20,14 @@
                 <p id="poem-meta" class="poem-meta"></p>
             </div>
 
+            <div id="hint-box" class="hint-box hidden" aria-live="polite">
+                <div class="hint-box-header">
+                    <span id="hint-label" class="hint-label">提示</span>
+                    <span id="hint-countdown" class="hint-countdown"></span>
+                </div>
+                <div id="hint-content" class="hint-content"></div>
+            </div>
+
             <form id="recite-form" novalidate>
                 <label for="answer-input" class="sr-only">输入背诵内容（每句一行）</label>
                 <textarea
@@ -35,6 +43,7 @@
 
                 <div class="actions">
                     <button type="submit" id="submit-btn" class="btn btn-primary">提交核对</button>
+                    <button type="button" id="hint-btn" class="btn btn-hint">提示</button>
                     <button type="button" id="next-btn" class="btn btn-secondary">下一首</button>
                 </div>
             </form>

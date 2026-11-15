@@ -1,6 +1,8 @@
+from collections import OrderedDict
 import os
 from pathlib import Path
 from typing import Optional
+import uuid
 
 from flask import Flask, jsonify, render_template, request
 
@@ -36,6 +38,8 @@ def create_app(
 
     lazy_store_cache: dict[str, StatsStore] = {}
     last_recorded_stats: dict[int, dict] = {}
+    active_hint_rounds: OrderedDict[str, dict] = OrderedDict()
+    max_tracked_rounds = 500
 
     def get_store() -> StatsStore:
         if explicit_store is not None:
@@ -86,10 +90,42 @@ def create_app(
                 return jsonify({"error": "Invalid 'exclude' parameter; must be an integer."}), 400
 
         poem = service.pick_random_poem(exclude_id=exclude_id)
+        round_id = uuid.uuid4().hex
+        active_hint_rounds[round_id] = {"poem_id": poem.id, "used": False}
+        while len(active_hint_rounds) > max_tracked_rounds:
+            active_hint_rounds.popitem(last=False)
+
         data = poem.to_prompt_dict()
+        data["round_id"] = round_id
         data["char_count"] = len(extract_poem_chars(poem.text))
         data["poem_stats"] = get_store().get_poem_stats(poem.header)
         return jsonify(data)
+
+    @app.post("/api/poems/<int:poem_id>/hint")
+    def poem_hint(poem_id: int):
+        payload = request.get_json(silent=True)
+        if payload is not None and not isinstance(payload, dict):
+            return jsonify({"error": "Request body must be a JSON object."}), 400
+
+        round_id = payload.get("round_id") if isinstance(payload, dict) else None
+        if round_id is not None:
+            if not isinstance(round_id, str) or round_id not in active_hint_rounds:
+                return jsonify({"error": "Invalid or expired 'round_id'."}), 400
+            round_state = active_hint_rounds[round_id]
+            if round_state["poem_id"] != poem_id:
+                return jsonify({"error": "'round_id' does not match the requested poem."}), 400
+            if round_state["used"]:
+                return jsonify({"error": "每首诗最多只能使用一次提示。"}), 409
+
+        try:
+            hint = service.generate_hint(poem_id)
+        except KeyError:
+            return jsonify({"error": f"Poem {poem_id} not found."}), 404
+
+        if round_id is not None:
+            active_hint_rounds[round_id]["used"] = True
+
+        return jsonify(hint.to_dict())
 
     @app.post("/api/poems/<int:poem_id>/check")
     def check_poem(poem_id: int):
