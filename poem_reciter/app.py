@@ -6,6 +6,12 @@ import uuid
 
 from flask import Flask, jsonify, render_template, request
 
+from poem_reciter.analyzer import (
+    AnalysisConfigError,
+    AnalysisUpstreamError,
+    KimiPoemAnalyzer,
+    PoemAnalyzer,
+)
 from poem_reciter.models import EvaluationResult
 from poem_reciter.repository import FilePoemRepository, PoemRepository, extract_poem_chars
 from poem_reciter.service import ReciterService
@@ -20,6 +26,7 @@ def create_app(
     repository: Optional[PoemRepository] = None,
     db_path: Optional[str | Path] = None,
     stats_store: Optional[StatsStore] = None,
+    analyzer: Optional[PoemAnalyzer] = None,
 ) -> Flask:
     """Flask application factory."""
     app = Flask(__name__)
@@ -29,7 +36,9 @@ def create_app(
         repository = FilePoemRepository(resolved_path)
 
     service = ReciterService(repository)
+    poem_analyzer: PoemAnalyzer = analyzer if analyzer is not None else KimiPoemAnalyzer()
     app.config["RECITER_SERVICE"] = service
+    app.config["POEM_ANALYZER"] = poem_analyzer
 
     explicit_store: Optional[StatsStore] = stats_store
     if explicit_store is None and db_path is not None:
@@ -166,6 +175,51 @@ def create_app(
         if poem_stats is not None:
             response_data["poem_stats"] = poem_stats
         return jsonify(response_data)
+
+    @app.post("/api/poems/<int:poem_id>/analysis")
+    def analyze_poem(poem_id: int):
+        payload = request.get_json(silent=True)
+        if payload is not None and not isinstance(payload, dict):
+            return jsonify({"error": "Request body must be a JSON object."}), 400
+
+        body = payload or {}
+        round_id = body.get("round_id")
+        if round_id is not None:
+            if not isinstance(round_id, str) or round_id not in active_rounds:
+                return jsonify({"error": "Invalid or expired 'round_id'."}), 400
+            round_state = active_rounds[round_id]
+            if round_state["poem_id"] != poem_id:
+                return jsonify({"error": "'round_id' does not match the requested poem."}), 400
+            if not round_state["submitted"]:
+                return jsonify({"error": "请先提交本轮背诵核对后再查看逐句剖析解读。"}), 403
+
+        poem = service.get_poem(poem_id)
+        if poem is None:
+            return jsonify({"error": f"Poem {poem_id} not found."}), 404
+
+        force_refresh = bool(body.get("force_refresh", False))
+        store = get_store()
+
+        if not force_refresh:
+            cached_analysis = store.get_poem_analysis(poem.header)
+            if cached_analysis is not None:
+                return jsonify(cached_analysis.to_dict())
+
+        try:
+            overall_arc, line_analyses, model_name = poem_analyzer.analyze(poem)
+        except AnalysisConfigError as exc:
+            return jsonify({"error": str(exc)}), 503
+        except AnalysisUpstreamError as exc:
+            return jsonify({"error": str(exc)}), 502
+
+        saved_analysis = store.save_poem_analysis(
+            header=poem.header,
+            poem_text=poem.text,
+            overall_arc=overall_arc,
+            lines=line_analyses,
+            model_name=model_name,
+        )
+        return jsonify(saved_analysis.to_dict())
 
     @app.get("/api/stats")
     def get_stats():

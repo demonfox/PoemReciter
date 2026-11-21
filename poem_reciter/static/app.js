@@ -1,8 +1,11 @@
 (() => {
     let currentPoem = null;
+    let lastEvaluationResult = null;
     let currentGroupBy = "poem";
     let hintUsed = false;
     let hasSubmitted = false;
+    let analysisLoaded = false;
+    let analysisLoading = false;
     let hintTimeoutId = null;
     let hintCountdownIntervalId = null;
 
@@ -25,6 +28,14 @@
     const submittedTextEl = document.getElementById("submitted-text");
     const lineDiffBox = document.getElementById("line-diff-box");
     const lineDiffList = document.getElementById("line-diff-list");
+    const analyzeBtn = document.getElementById("analyze-btn");
+    const analysisBoxEl = document.getElementById("analysis-box");
+    const analysisMetaBadgeEl = document.getElementById("analysis-meta-badge");
+    const refreshAnalysisBtn = document.getElementById("refresh-analysis-btn");
+    const analysisStatusEl = document.getElementById("analysis-status");
+    const analysisContentEl = document.getElementById("analysis-content");
+    const analysisOverallArcEl = document.getElementById("analysis-overall-arc");
+    const analysisLinesListEl = document.getElementById("analysis-lines-list");
 
     const statsSummaryTextEl = document.getElementById("stats-summary-text");
     const recitedOnlyToggle = document.getElementById("recited-only-toggle");
@@ -171,6 +182,189 @@
         }
     }
 
+    function resetAnalysisView() {
+        analysisLoaded = false;
+        analysisLoading = false;
+        lastEvaluationResult = null;
+        if (analyzeBtn) {
+            analyzeBtn.disabled = false;
+            analyzeBtn.textContent = "开启逐句剖析解读";
+            analyzeBtn.classList.remove("hidden");
+        }
+        if (analysisBoxEl) {
+            analysisBoxEl.classList.add("hidden");
+        }
+        if (analysisMetaBadgeEl) {
+            analysisMetaBadgeEl.textContent = "";
+            analysisMetaBadgeEl.classList.add("hidden");
+        }
+        if (refreshAnalysisBtn) {
+            refreshAnalysisBtn.disabled = false;
+            refreshAnalysisBtn.classList.add("hidden");
+        }
+        if (analysisStatusEl) {
+            analysisStatusEl.textContent = "";
+            analysisStatusEl.className = "analysis-status hidden";
+        }
+        if (analysisContentEl) {
+            analysisContentEl.classList.add("hidden");
+        }
+        if (analysisOverallArcEl) {
+            analysisOverallArcEl.textContent = "";
+        }
+        if (analysisLinesListEl) {
+            analysisLinesListEl.innerHTML = "";
+        }
+    }
+
+    function renderAnalysis(data) {
+        if (!analysisBoxEl || !analysisContentEl || !analysisOverallArcEl || !analysisLinesListEl) {
+            return;
+        }
+        analysisBoxEl.classList.remove("hidden");
+        if (analysisStatusEl) {
+            analysisStatusEl.className = "analysis-status hidden";
+            analysisStatusEl.textContent = "";
+        }
+
+        if (analysisMetaBadgeEl) {
+            analysisMetaBadgeEl.textContent = data.cached ? "本地缓存秒开" : "Kimi 新生成并已缓存";
+            analysisMetaBadgeEl.classList.remove("hidden");
+        }
+        if (refreshAnalysisBtn) {
+            refreshAnalysisBtn.disabled = false;
+            refreshAnalysisBtn.classList.remove("hidden");
+        }
+
+        analysisOverallArcEl.textContent = data.overall_arc || "";
+        analysisLinesListEl.innerHTML = "";
+
+        const missedLineNums = new Set();
+        if (lastEvaluationResult && Array.isArray(lastEvaluationResult.line_comparisons)) {
+            for (const lc of lastEvaluationResult.line_comparisons) {
+                if (!lc.is_correct && lc.total_chars > 0) {
+                    missedLineNums.add(lc.line_number);
+                }
+            }
+        }
+
+        const lines = Array.isArray(data.lines) ? data.lines : [];
+        for (const item of lines) {
+            const li = document.createElement("li");
+            const needsFocus = missedLineNums.has(item.line_number);
+            li.className = `analysis-line-card${needsFocus ? " needs-focus" : ""}`;
+
+            const topRow = document.createElement("div");
+            topRow.className = "analysis-line-top";
+
+            const verseSpan = document.createElement("span");
+            verseSpan.className = "analysis-verse";
+            verseSpan.textContent = `第 ${item.line_number} 句：${item.text}`;
+            topRow.appendChild(verseSpan);
+
+            if (needsFocus) {
+                const tagSpan = document.createElement("span");
+                tagSpan.className = "analysis-focus-tag";
+                tagSpan.textContent = "本轮待巩固";
+                topRow.appendChild(tagSpan);
+            }
+            li.appendChild(topRow);
+
+            const meaningRow = document.createElement("p");
+            meaningRow.className = "analysis-detail-row";
+            const meaningTag = document.createElement("span");
+            meaningTag.className = "analysis-detail-tag";
+            meaningTag.textContent = "画面释义：";
+            meaningRow.appendChild(meaningTag);
+            meaningRow.appendChild(document.createTextNode(item.meaning || ""));
+            li.appendChild(meaningRow);
+
+            const anchorRow = document.createElement("p");
+            anchorRow.className = "analysis-detail-row";
+            const anchorTag = document.createElement("span");
+            anchorTag.className = "analysis-detail-tag";
+            anchorTag.textContent = "记忆锚点：";
+            anchorRow.appendChild(anchorTag);
+            anchorRow.appendChild(document.createTextNode(item.memory_anchor || ""));
+            li.appendChild(anchorRow);
+
+            analysisLinesListEl.appendChild(li);
+        }
+
+        analysisContentEl.classList.remove("hidden");
+    }
+
+    async function requestAnalysis(forceRefresh = false) {
+        if (!currentPoem || !hasSubmitted || analysisLoading) {
+            return;
+        }
+        if (analysisLoaded && !forceRefresh) {
+            if (analysisBoxEl) {
+                const isHidden = analysisBoxEl.classList.toggle("hidden");
+                if (analyzeBtn) {
+                    analyzeBtn.textContent = isHidden ? "展开逐句剖析解读" : "收起逐句剖析解读";
+                }
+            }
+            return;
+        }
+
+        analysisLoading = true;
+        if (analyzeBtn) {
+            analyzeBtn.disabled = true;
+            analyzeBtn.textContent = "正在生成剖析…";
+        }
+        if (refreshAnalysisBtn) {
+            refreshAnalysisBtn.disabled = true;
+        }
+        if (analysisBoxEl) {
+            analysisBoxEl.classList.remove("hidden");
+        }
+        if (analysisStatusEl) {
+            analysisStatusEl.className = "analysis-status";
+            analysisStatusEl.textContent = forceRefresh
+                ? "正在调用 Kimi 重新生成逐句剖析解读，请稍候…"
+                : "正在加载逐句剖析解读（首次生成约需数秒，生成后将自动缓存）…";
+        }
+
+        try {
+            const payload = { force_refresh: Boolean(forceRefresh) };
+            if (currentPoem.round_id) {
+                payload.round_id = currentPoem.round_id;
+            }
+            const response = await fetch(`/api/poems/${currentPoem.id}/analysis`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload),
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                throw new Error(data.error || `HTTP ${response.status}`);
+            }
+
+            analysisLoaded = true;
+            renderAnalysis(data);
+            if (analyzeBtn) {
+                analyzeBtn.textContent = "收起逐句剖析解读";
+            }
+        } catch (err) {
+            if (analysisStatusEl) {
+                analysisStatusEl.className = "analysis-status error";
+                analysisStatusEl.textContent = err.message || "获取逐句剖析失败，请重试。";
+            }
+            if (analyzeBtn) {
+                analyzeBtn.textContent = analysisLoaded ? "收起逐句剖析解读" : "开启逐句剖析解读";
+            }
+        } finally {
+            analysisLoading = false;
+            if (analyzeBtn) {
+                analyzeBtn.disabled = false;
+            }
+            if (refreshAnalysisBtn) {
+                refreshAnalysisBtn.disabled = false;
+            }
+        }
+    }
+
     function resetResultView() {
         resultSection.classList.add("hidden");
         poemRollingStatsEl.classList.add("hidden");
@@ -182,6 +376,7 @@
         expectedTextEl.textContent = "";
         submittedTextEl.textContent = "";
         lineDiffList.innerHTML = "";
+        resetAnalysisView();
     }
 
     async function loadRandomPoem() {
@@ -286,6 +481,7 @@
     }
 
     function renderResult(result) {
+        lastEvaluationResult = result;
         resultSection.classList.remove("hidden");
 
         const totalChars = result.total_chars ?? 0;
@@ -470,6 +666,12 @@
     reciteForm.addEventListener("submit", submitAnswer);
     if (hintBtn) {
         hintBtn.addEventListener("click", requestHint);
+    }
+    if (analyzeBtn) {
+        analyzeBtn.addEventListener("click", () => requestAnalysis(false));
+    }
+    if (refreshAnalysisBtn) {
+        refreshAnalysisBtn.addEventListener("click", () => requestAnalysis(true));
     }
     nextBtn.addEventListener("click", loadRandomPoem);
 

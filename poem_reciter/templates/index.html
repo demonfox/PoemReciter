@@ -67,6 +67,28 @@
                     <h3>逐行字级对比：</h3>
                     <ul id="line-diff-list" class="line-diff-list"></ul>
                 </div>
+
+                <div class="analysis-trigger-bar">
+                    <button type="button" id="analyze-btn" class="btn btn-analysis">开启逐句剖析解读</button>
+                </div>
+
+                <div id="analysis-box" class="analysis-box hidden" aria-live="polite">
+                    <div class="analysis-header">
+                        <div class="analysis-title-group">
+                            <h3>逐句剖析与记忆脉络</h3>
+                            <span id="analysis-meta-badge" class="analysis-meta-badge"></span>
+                        </div>
+                        <button type="button" id="refresh-analysis-btn" class="btn-link hidden">重新生成</button>
+                    </div>
+                    <div id="analysis-status" class="analysis-status hidden"></div>
+                    <div id="analysis-content" class="analysis-content hidden">
+                        <div class="analysis-arc-box">
+                            <span class="analysis-section-label">全诗脉络与抓手</span>
+                            <p id="analysis-overall-arc" class="analysis-arc-text"></p>
+                        </div>
+                        <ol id="analysis-lines-list" class="analysis-lines-list"></ol>
+                    </div>
+                </div>
             </section>
         </section>
 

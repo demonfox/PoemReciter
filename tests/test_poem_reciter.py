@@ -1,10 +1,13 @@
+import json
 from pathlib import Path
 import random
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from PoemReciter import PoemReciter
-from poem_reciter.models import EvaluationResult
+from poem_reciter.analyzer import AnalysisConfigError, KimiPoemAnalyzer
+from poem_reciter.models import EvaluationResult, LineAnalysis, Poem
 from poem_reciter.repository import FilePoemRepository, normalize_poem_text, parse_header
 from poem_reciter.service import ReciterService
 
@@ -224,6 +227,136 @@ class TestFlaskApp(unittest.TestCase):
 
         stats = self.client.get("/api/stats?group_by=poem&recited_only=1").get_json()
         self.assertEqual(stats["summary"]["attempt_count"], 1)
+
+    def test_analysis_requires_submission_and_caches_in_sqlite(self):
+        calls: list[int] = []
+
+        class FakeAnalyzer:
+            def analyze(self, poem: Poem):
+                calls.append(poem.id)
+                line_items = [
+                    LineAnalysis(
+                        line_number=idx,
+                        text=line,
+                        meaning=f"第{idx}句释义",
+                        memory_anchor=f"第{idx}句锚点",
+                    )
+                    for idx, line in enumerate(poem.lines, start=1)
+                ]
+                return f"《{poem.title}》整体脉络", line_items, "fake-kimi"
+
+        app = create_app(poems_path=POEMS_FILE, analyzer=FakeAnalyzer())
+        app.config["TESTING"] = True
+        client = app.test_client()
+
+        random_resp = client.get("/api/poems/random").get_json()
+        poem_id = random_resp["id"]
+        round_id = random_resp["round_id"]
+
+        # Scheme A: requesting analysis before submitting must be rejected (403)
+        pre_submit = client.post(
+            f"/api/poems/{poem_id}/analysis",
+            json={"round_id": round_id},
+        )
+        self.assertEqual(pre_submit.status_code, 403)
+        self.assertEqual(len(calls), 0)
+
+        # Submit the round first
+        check_resp = client.post(
+            f"/api/poems/{poem_id}/check",
+            json={"answer": "", "round_id": round_id},
+        )
+        self.assertEqual(check_resp.status_code, 200)
+
+        # First analysis call invokes analyzer and writes to SQLite cache
+        first_analysis = client.post(
+            f"/api/poems/{poem_id}/analysis",
+            json={"round_id": round_id},
+        )
+        self.assertEqual(first_analysis.status_code, 200)
+        first_data = first_analysis.get_json()
+        self.assertFalse(first_data["cached"])
+        self.assertEqual(first_data["model_name"], "fake-kimi")
+        self.assertEqual(len(calls), 1)
+
+        # Second analysis call hits SQLite cache without calling analyzer again
+        second_analysis = client.post(
+            f"/api/poems/{poem_id}/analysis",
+            json={"round_id": round_id},
+        )
+        self.assertEqual(second_analysis.status_code, 200)
+        second_data = second_analysis.get_json()
+        self.assertTrue(second_data["cached"])
+        self.assertEqual(second_data["overall_arc"], first_data["overall_arc"])
+        self.assertEqual(len(calls), 1)
+
+        # force_refresh=True bypasses cache and updates it
+        refreshed = client.post(
+            f"/api/poems/{poem_id}/analysis",
+            json={"round_id": round_id, "force_refresh": True},
+        )
+        self.assertEqual(refreshed.status_code, 200)
+        self.assertFalse(refreshed.get_json()["cached"])
+        self.assertEqual(len(calls), 2)
+
+
+class TestKimiPoemAnalyzer(unittest.TestCase):
+    def test_missing_api_key_raises_config_error(self):
+        poem = Poem(id=1, header="测试 【唐】甲", text="第一句\n第二句", title="测试", dynasty="唐", author="甲")
+        analyzer = KimiPoemAnalyzer(api_key="")
+        with patch.dict("os.environ", {}, clear=True), patch(
+            "poem_reciter.analyzer.load_dotenv_if_present"
+        ):
+            with self.assertRaises(AnalysisConfigError):
+                analyzer.analyze(poem)
+
+    def test_kimi_analyzer_parses_structured_json_and_aligns_lines(self):
+        poem = Poem(
+            id=1,
+            header="登鹳雀楼 【唐】王之涣",
+            text="白日依山尽\n黄河入海流\n欲穷千里目\n更上一层楼",
+            title="登鹳雀楼",
+            dynasty="唐",
+            author="王之涣",
+        )
+        fake_api_response = {
+            "model": "kimi-k3.1-pro-highspeed",
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "overall_arc": "前两句写登楼所见壮阔山河，后两句由景入理道出进取哲思。",
+                                "lines": [
+                                    {"line_number": 1, "meaning": "夕阳依傍群山缓缓沉落", "memory_anchor": "远景俯瞰，白日对黄河"},
+                                    {"line_number": 2, "meaning": "滔滔黄河奔腾流入大海", "memory_anchor": "山尽对海流，空间极度开阔"},
+                                    {"line_number": 3, "meaning": "想要看尽千里之外的风光", "memory_anchor": "由写景转入主观愿望"},
+                                    {"line_number": 4, "meaning": "就要再登上一层高楼", "memory_anchor": "千里目对一层楼，千古哲理收束"},
+                                ],
+                            },
+                            ensure_ascii=False,
+                        )
+                    }
+                }
+            ],
+        }
+
+        analyzer = KimiPoemAnalyzer(api_key="sk-test-key")
+        with patch.object(analyzer, "_post_chat_completions", return_value=fake_api_response) as mock_post:
+            overall_arc, line_analyses, model_name = analyzer.analyze(poem)
+
+        self.assertEqual(model_name, "kimi-k3.1-pro-highspeed")
+        self.assertIn("由景入理", overall_arc)
+        self.assertEqual(len(line_analyses), 4)
+        self.assertEqual(line_analyses[0].text, "白日依山尽")
+        self.assertEqual(line_analyses[3].memory_anchor, "千里目对一层楼，千古哲理收束")
+
+        called_url, called_key, called_payload = mock_post.call_args[0]
+        self.assertEqual(called_url, "https://api.moonshot.cn/v1/chat/completions")
+        self.assertEqual(called_key, "sk-test-key")
+        self.assertEqual(called_payload["response_format"], {"type": "json_object"})
+        self.assertEqual(called_payload["reasoning_effort"], "low")
+        self.assertNotIn("temperature", called_payload)
 
 
 if __name__ == "__main__":

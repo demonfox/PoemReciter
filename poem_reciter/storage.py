@@ -1,9 +1,10 @@
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import sqlite3
 from typing import Iterable, List, Optional
 
-from poem_reciter.models import EvaluationResult, Poem
+from poem_reciter.models import EvaluationResult, LineAnalysis, Poem, PoemAnalysis
 from poem_reciter.repository import extract_poem_chars
 
 _SCHEMA_SQL = """
@@ -46,6 +47,15 @@ CREATE TABLE IF NOT EXISTS recitation_attempts (
 
 CREATE INDEX IF NOT EXISTS idx_attempts_poem_id ON recitation_attempts(poem_id);
 CREATE INDEX IF NOT EXISTS idx_attempts_created_at ON recitation_attempts(created_at);
+
+CREATE TABLE IF NOT EXISTS poem_analyses (
+    poem_id      INTEGER PRIMARY KEY REFERENCES poems(id) ON DELETE CASCADE,
+    poem_text    TEXT NOT NULL,
+    overall_arc  TEXT NOT NULL,
+    lines_json   TEXT NOT NULL,
+    model_name   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
 """
 
 
@@ -223,6 +233,109 @@ class StatsStore:
                 (header,),
             ).fetchone()
             return self._format_poem_row(row) if row is not None else None
+        finally:
+            self._close_if_file(conn)
+
+    def get_poem_analysis(self, header: str) -> Optional[PoemAnalysis]:
+        """Return cached line-by-line analysis if available and still matching current poem text."""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT
+                    p.file_order AS file_order,
+                    p.header AS header,
+                    p.text AS current_poem_text,
+                    pa.poem_text AS analyzed_poem_text,
+                    pa.overall_arc AS overall_arc,
+                    pa.lines_json AS lines_json,
+                    pa.model_name AS model_name,
+                    pa.updated_at AS updated_at
+                FROM poems p
+                JOIN poem_analyses pa ON p.id = pa.poem_id
+                WHERE p.header = ?
+                """,
+                (header,),
+            ).fetchone()
+            if row is None or row["current_poem_text"] != row["analyzed_poem_text"]:
+                return None
+
+            raw_lines = json.loads(row["lines_json"])
+            line_items = [
+                LineAnalysis(
+                    line_number=item["line_number"],
+                    text=item["text"],
+                    meaning=item["meaning"],
+                    memory_anchor=item["memory_anchor"],
+                )
+                for item in raw_lines
+            ]
+            return PoemAnalysis(
+                poem_id=row["file_order"],
+                header=row["header"],
+                overall_arc=row["overall_arc"],
+                lines=line_items,
+                model_name=row["model_name"],
+                updated_at=row["updated_at"],
+                cached=True,
+            )
+        finally:
+            self._close_if_file(conn)
+
+    def save_poem_analysis(
+        self,
+        header: str,
+        poem_text: str,
+        overall_arc: str,
+        lines: List[LineAnalysis],
+        model_name: str,
+    ) -> PoemAnalysis:
+        """Insert or update cached line-by-line analysis for a poem."""
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        lines_json = json.dumps([line.to_dict() for line in lines], ensure_ascii=False)
+
+        conn = self._connect()
+        try:
+            with conn:
+                poem_row = conn.execute(
+                    "SELECT id, file_order FROM poems WHERE header = ?",
+                    (header,),
+                ).fetchone()
+                if poem_row is None:
+                    raise KeyError(f"Poem with header '{header}' not found in database.")
+
+                conn.execute(
+                    """
+                    INSERT INTO poem_analyses (
+                        poem_id, poem_text, overall_arc, lines_json, model_name, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(poem_id) DO UPDATE SET
+                        poem_text   = excluded.poem_text,
+                        overall_arc = excluded.overall_arc,
+                        lines_json  = excluded.lines_json,
+                        model_name  = excluded.model_name,
+                        updated_at  = excluded.updated_at
+                    """,
+                    (
+                        poem_row["id"],
+                        poem_text,
+                        overall_arc,
+                        lines_json,
+                        model_name,
+                        now_iso,
+                    ),
+                )
+
+                return PoemAnalysis(
+                    poem_id=poem_row["file_order"],
+                    header=header,
+                    overall_arc=overall_arc,
+                    lines=lines,
+                    model_name=model_name,
+                    updated_at=now_iso,
+                    cached=False,
+                )
         finally:
             self._close_if_file(conn)
 

@@ -115,3 +115,44 @@ class PoemHint:
         }
 
 
+@dataclass(frozen=True)
+class LineAnalysis:
+    """Line-by-line interpretation and memory anchor for a single verse."""
+    line_number: int
+    text: str
+    meaning: str
+    memory_anchor: str
+
+    def to_dict(self) -> dict:
+        return {
+            "line_number": self.line_number,
+            "text": self.text,
+            "meaning": self.meaning,
+            "memory_anchor": self.memory_anchor,
+        }
+
+
+@dataclass(frozen=True)
+class PoemAnalysis:
+    """Structured poem-wide arc and line-by-line analysis."""
+    poem_id: int
+    header: str
+    overall_arc: str
+    lines: List[LineAnalysis] = field(default_factory=list)
+    model_name: str = ""
+    updated_at: str = ""
+    cached: bool = False
+
+    def to_dict(self) -> dict:
+        return {
+            "poem_id": self.poem_id,
+            "header": self.header,
+            "overall_arc": self.overall_arc,
+            "lines": [line.to_dict() for line in self.lines],
+            "model_name": self.model_name,
+            "updated_at": self.updated_at,
+            "cached": self.cached,
+        }
+
+
+
