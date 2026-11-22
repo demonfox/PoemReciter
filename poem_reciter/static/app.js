@@ -871,16 +871,19 @@
                 const actionBtn = document.createElement("button");
                 actionBtn.type = "button";
 
-                const isActiveUnsubmitted = Boolean(
-                    currentPoem && !hasSubmitted && item.poem_id === currentPoem.id
-                );
-                const isExpanded = !isActiveUnsubmitted && expandedStatsPoemId === item.poem_id;
+                const isCurrentPoem = Boolean(currentPoem && item.poem_id === currentPoem.id);
+                const isExpanded = !isCurrentPoem && expandedStatsPoemId === item.poem_id;
 
                 actionBtn.className = `btn-table-analysis${item.has_analysis ? " cached" : ""}`;
-                if (isActiveUnsubmitted) {
+                if (isCurrentPoem) {
                     actionBtn.disabled = true;
-                    actionBtn.textContent = "背诵中";
-                    actionBtn.title = "当前正在上方背诵此诗，请先提交核对后再查看剖析";
+                    if (!hasSubmitted) {
+                        actionBtn.textContent = "背诵中";
+                        actionBtn.title = "当前正在上方背诵此诗，请先提交核对后再查看剖析";
+                    } else {
+                        actionBtn.textContent = "见上方";
+                        actionBtn.title = "本诗当前停留在上方结果区，请直接在上方查看逐句剖析";
+                    }
                 } else {
                     actionBtn.textContent = isExpanded
                         ? "收起剖析"
