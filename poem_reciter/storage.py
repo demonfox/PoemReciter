@@ -393,13 +393,19 @@ class StatsStore:
             }
 
             if group_by == "poem":
-                where_clause = "WHERE attempt_count > 0" if recited_only else ""
+                where_clause = "WHERE p.attempt_count > 0" if recited_only else ""
                 rows = conn.execute(
                     f"""
-                    SELECT *
-                    FROM poems
+                    SELECT
+                        p.*,
+                        CASE
+                            WHEN pa.poem_id IS NOT NULL AND pa.poem_text = p.text THEN 1
+                            ELSE 0
+                        END AS has_analysis
+                    FROM poems p
+                    LEFT JOIN poem_analyses pa ON p.id = pa.poem_id
                     {where_clause}
-                    ORDER BY (attempt_count > 0) DESC, file_order ASC
+                    ORDER BY (p.attempt_count > 0) DESC, p.file_order ASC
                     """
                 ).fetchall()
                 items = [self._format_poem_row(r) for r in rows]
@@ -474,6 +480,8 @@ class StatsStore:
 
     @staticmethod
     def _format_poem_row(row: sqlite3.Row) -> dict:
+        keys = row.keys()
+        has_analysis = bool(row["has_analysis"]) if "has_analysis" in keys else False
         return {
             "poem_id": row["file_order"],
             "header": row["header"],
@@ -494,6 +502,7 @@ class StatsStore:
                 round(row["avg_accuracy"], 4) if row["avg_accuracy"] is not None else None
             ),
             "last_attempted_at": row["last_attempted_at"],
+            "has_analysis": has_analysis,
         }
 
     @staticmethod

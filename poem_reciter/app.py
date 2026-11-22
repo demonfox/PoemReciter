@@ -1,6 +1,7 @@
 from collections import OrderedDict
 import os
 from pathlib import Path
+import time
 from typing import Optional
 import uuid
 
@@ -193,23 +194,64 @@ def create_app(
             if not round_state["submitted"]:
                 return jsonify({"error": "请先提交本轮背诵核对后再查看逐句剖析解读。"}), 403
 
+        active_round_id = body.get("active_round_id")
+        if isinstance(active_round_id, str) and active_round_id in active_rounds:
+            active_state = active_rounds[active_round_id]
+            if active_state["poem_id"] == poem_id and not active_state["submitted"]:
+                return jsonify({"error": "当前正在背诵此诗，请先提交本轮核对后再查看逐句剖析解读。"}), 403
+
         poem = service.get_poem(poem_id)
         if poem is None:
             return jsonify({"error": f"Poem {poem_id} not found."}), 404
 
         force_refresh = bool(body.get("force_refresh", False))
+        source = "round" if round_id is not None else "stats"
         store = get_store()
+        started_at = time.perf_counter()
 
         if not force_refresh:
             cached_analysis = store.get_poem_analysis(poem.header)
             if cached_analysis is not None:
+                elapsed = time.perf_counter() - started_at
+                app.logger.info(
+                    "[analysis] poem_id=%s header=%r source=%s cache_hit=True elapsed=%.3fs",
+                    poem_id,
+                    poem.header,
+                    source,
+                    elapsed,
+                )
                 return jsonify(cached_analysis.to_dict())
 
+        app.logger.info(
+            "[analysis] poem_id=%s header=%r source=%s force_refresh=%s requesting Kimi...",
+            poem_id,
+            poem.header,
+            source,
+            force_refresh,
+        )
         try:
             overall_arc, line_analyses, model_name = poem_analyzer.analyze(poem)
         except AnalysisConfigError as exc:
+            elapsed = time.perf_counter() - started_at
+            app.logger.warning(
+                "[analysis] poem_id=%s header=%r source=%s config_error elapsed=%.2fs err=%s",
+                poem_id,
+                poem.header,
+                source,
+                elapsed,
+                exc,
+            )
             return jsonify({"error": str(exc)}), 503
         except AnalysisUpstreamError as exc:
+            elapsed = time.perf_counter() - started_at
+            app.logger.warning(
+                "[analysis] poem_id=%s header=%r source=%s upstream_error elapsed=%.2fs err=%s",
+                poem_id,
+                poem.header,
+                source,
+                elapsed,
+                exc,
+            )
             return jsonify({"error": str(exc)}), 502
 
         saved_analysis = store.save_poem_analysis(
@@ -218,6 +260,15 @@ def create_app(
             overall_arc=overall_arc,
             lines=line_analyses,
             model_name=model_name,
+        )
+        elapsed = time.perf_counter() - started_at
+        app.logger.info(
+            "[analysis] poem_id=%s header=%r source=%s model=%s saved elapsed=%.2fs",
+            poem_id,
+            poem.header,
+            source,
+            model_name,
+            elapsed,
         )
         return jsonify(saved_analysis.to_dict())
 

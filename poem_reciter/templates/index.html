@@ -98,10 +98,21 @@
                     <h2 id="stats-heading" class="stats-title">背诵统计</h2>
                     <p id="stats-summary-text" class="stats-subtitle">加载统计中…</p>
                 </div>
-                <label class="toggle-label" for="recited-only-toggle">
-                    <input type="checkbox" id="recited-only-toggle" checked>
-                    <span>仅显示已背诵</span>
-                </label>
+                <div class="stats-controls">
+                    <label class="sort-label" for="stats-sort-select">
+                        <span>排序：</span>
+                        <select id="stats-sort-select" class="stats-sort-select">
+                            <option value="default">默认顺序</option>
+                            <option value="acc_asc">正确率从低到高</option>
+                            <option value="acc_desc">正确率从高到低</option>
+                            <option value="attempts_desc">背诵次数从多到少</option>
+                        </select>
+                    </label>
+                    <label class="toggle-label" for="recited-only-toggle">
+                        <input type="checkbox" id="recited-only-toggle" checked>
+                        <span>仅显示已背诵</span>
+                    </label>
+                </div>
             </div>
 
             <div class="stats-tabs" role="tablist" aria-label="统计维度">
@@ -114,15 +125,16 @@
                 <table class="stats-table">
                     <thead>
                         <tr id="stats-table-head-row">
-                            <th>名称</th>
+                            <th>诗词</th>
                             <th>背诵次数</th>
-                            <th>平均正确率</th>
-                            <th>累计字数正确率</th>
+                            <th>平均正确率 (B)</th>
+                            <th>累计字数正确率 (A)</th>
+                            <th>操作</th>
                         </tr>
                     </thead>
                     <tbody id="stats-table-body">
                         <tr>
-                            <td colspan="4" class="stats-empty">暂无背诵记录</td>
+                            <td colspan="5" class="stats-empty">暂无背诵记录</td>
                         </tr>
                     </tbody>
                 </table>

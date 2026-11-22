@@ -299,6 +299,30 @@ class TestFlaskApp(unittest.TestCase):
         self.assertFalse(refreshed.get_json()["cached"])
         self.assertEqual(len(calls), 2)
 
+        # Stats endpoint reports has_analysis=True for analyzed poem, and blocks active unsubmitted poem
+        stats_resp = client.get("/api/stats?group_by=poem&recited_only=1").get_json()
+        self.assertEqual(len(stats_resp["items"]), 1)
+        self.assertTrue(stats_resp["items"][0]["has_analysis"])
+
+        next_round = client.get(f"/api/poems/random?exclude={poem_id}").get_json()
+        other_poem_id = next_round["id"]
+        next_round_id = next_round["round_id"]
+
+        # From stats panel: viewing analysis of previously recited poem succeeds while another poem is active
+        from_stats_ok = client.post(
+            f"/api/poems/{poem_id}/analysis",
+            json={"active_round_id": next_round_id},
+        )
+        self.assertEqual(from_stats_ok.status_code, 200)
+        self.assertTrue(from_stats_ok.get_json()["cached"])
+
+        # From stats panel: viewing analysis of the currently active unsubmitted poem is blocked (403)
+        from_stats_blocked = client.post(
+            f"/api/poems/{other_poem_id}/analysis",
+            json={"active_round_id": next_round_id},
+        )
+        self.assertEqual(from_stats_blocked.status_code, 403)
+
 
 class TestKimiPoemAnalyzer(unittest.TestCase):
     def test_missing_api_key_raises_config_error(self):
@@ -356,7 +380,26 @@ class TestKimiPoemAnalyzer(unittest.TestCase):
         self.assertEqual(called_key, "sk-test-key")
         self.assertEqual(called_payload["response_format"], {"type": "json_object"})
         self.assertEqual(called_payload["reasoning_effort"], "low")
+        self.assertTrue(called_payload["stream"])
         self.assertNotIn("temperature", called_payload)
+
+    def test_consume_sse_stream_reassembles_chunks_ignoring_reasoning_deltas(self):
+        sse_lines = [
+            line.encode("utf-8")
+            for line in [
+                'data: {"model":"kimi-k3.1-pro-highspeed","choices":[{"delta":{"reasoning_content":"thinking..."}}]}\n',
+                "\n",
+                'data: {"model":"kimi-k3.1-pro-highspeed","choices":[{"delta":{"content":"{\\"overall_arc\\": \\"脉络\\","}}]}\n',
+                'data: {"model":"kimi-k3.1-pro-highspeed","choices":[{"delta":{"content":" \\"lines\\": []}"},"finish_reason":"stop"}]}\n',
+                "data: [DONE]\n",
+            ]
+        ]
+        assembled = KimiPoemAnalyzer._consume_sse_stream(sse_lines, "fallback-model")
+        self.assertEqual(assembled["model"], "kimi-k3.1-pro-highspeed")
+        self.assertEqual(
+            assembled["choices"][0]["message"]["content"],
+            '{"overall_arc": "脉络", "lines": []}',
+        )
 
 
 if __name__ == "__main__":

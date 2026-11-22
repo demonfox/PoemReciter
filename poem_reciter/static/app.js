@@ -38,10 +38,16 @@
     const analysisLinesListEl = document.getElementById("analysis-lines-list");
 
     const statsSummaryTextEl = document.getElementById("stats-summary-text");
+    const statsSortSelect = document.getElementById("stats-sort-select");
     const recitedOnlyToggle = document.getElementById("recited-only-toggle");
     const statsTabs = document.querySelectorAll(".stats-tab");
     const statsTableHeadRow = document.getElementById("stats-table-head-row");
     const statsTableBody = document.getElementById("stats-table-body");
+
+    let lastStatsData = null;
+    let expandedStatsPoemId = null;
+    const statsAnalysisCache = new Map();
+    const statsAnalysisState = new Map();
 
     function formatPct(value) {
         if (value === null || value === undefined || Number.isNaN(value)) {
@@ -342,10 +348,13 @@
             }
 
             analysisLoaded = true;
+            statsAnalysisCache.set(currentPoem.id, data);
+            statsAnalysisState.set(currentPoem.id, { status: "loaded", data });
             renderAnalysis(data);
             if (analyzeBtn) {
                 analyzeBtn.textContent = "收起逐句剖析解读";
             }
+            loadStats();
         } catch (err) {
             if (analysisStatusEl) {
                 analysisStatusEl.className = "analysis-status error";
@@ -401,6 +410,15 @@
             }
             currentPoem = await response.json();
             loadedOk = true;
+            expandedStatsPoemId = null;
+            for (const [pid, st] of statsAnalysisState.entries()) {
+                if (st.status === "error") {
+                    statsAnalysisState.delete(pid);
+                }
+            }
+            if (lastStatsData) {
+                renderStats(lastStatsData);
+            }
             poemHeaderEl.textContent = currentPoem.header;
             poemMetaEl.textContent = formatPoemPromptMeta(currentPoem);
             answerInput.value = "";
@@ -559,7 +577,217 @@
         }
     }
 
+    function sortStatsItems(items) {
+        const mode = statsSortSelect ? statsSortSelect.value : "default";
+        const cloned = [...items];
+        if (mode === "default") {
+            return cloned;
+        }
+        return cloned.sort((a, b) => {
+            const aRecited = (a.attempt_count || 0) > 0 ? 1 : 0;
+            const bRecited = (b.attempt_count || 0) > 0 ? 1 : 0;
+            if (aRecited !== bRecited) {
+                return bRecited - aRecited;
+            }
+            if (mode === "acc_asc") {
+                const aAcc = a.avg_accuracy ?? 1;
+                const bAcc = b.avg_accuracy ?? 1;
+                if (aAcc !== bAcc) {
+                    return aAcc - bAcc;
+                }
+                return (a.char_accuracy ?? 1) - (b.char_accuracy ?? 1);
+            }
+            if (mode === "acc_desc") {
+                const aAcc = a.avg_accuracy ?? -1;
+                const bAcc = b.avg_accuracy ?? -1;
+                if (aAcc !== bAcc) {
+                    return bAcc - aAcc;
+                }
+                return (b.char_accuracy ?? -1) - (a.char_accuracy ?? -1);
+            }
+            if (mode === "attempts_desc") {
+                return (b.attempt_count || 0) - (a.attempt_count || 0);
+            }
+            return 0;
+        });
+    }
+
+    function populateStatsAnalysisPanel(panelEl, item, analysisData) {
+        panelEl.innerHTML = "";
+
+        const headerDiv = document.createElement("div");
+        headerDiv.className = "analysis-header";
+
+        const titleGroup = document.createElement("div");
+        titleGroup.className = "analysis-title-group";
+        const h3 = document.createElement("h3");
+        h3.textContent = `《${item.title || item.header}》逐句剖析与记忆脉络`;
+        titleGroup.appendChild(h3);
+
+        const badge = document.createElement("span");
+        badge.className = "analysis-meta-badge";
+        badge.textContent = analysisData.cached ? "本地缓存秒开" : "Kimi 新生成并已缓存";
+        titleGroup.appendChild(badge);
+        headerDiv.appendChild(titleGroup);
+
+        const refreshBtn = document.createElement("button");
+        refreshBtn.type = "button";
+        refreshBtn.className = "btn-link";
+        refreshBtn.textContent = "重新生成";
+        refreshBtn.addEventListener("click", () => {
+            triggerStatsPoemAnalysis(item, true);
+        });
+        headerDiv.appendChild(refreshBtn);
+        panelEl.appendChild(headerDiv);
+
+        const arcBox = document.createElement("div");
+        arcBox.className = "analysis-arc-box";
+        const arcLabel = document.createElement("span");
+        arcLabel.className = "analysis-section-label";
+        arcLabel.textContent = "全诗脉络与抓手";
+        const arcText = document.createElement("p");
+        arcText.className = "analysis-arc-text";
+        arcText.textContent = analysisData.overall_arc || "";
+        arcBox.appendChild(arcLabel);
+        arcBox.appendChild(arcText);
+        panelEl.appendChild(arcBox);
+
+        const ol = document.createElement("ol");
+        ol.className = "analysis-lines-list";
+        const lines = Array.isArray(analysisData.lines) ? analysisData.lines : [];
+        for (const lineItem of lines) {
+            const li = document.createElement("li");
+            li.className = "analysis-line-card";
+
+            const topRow = document.createElement("div");
+            topRow.className = "analysis-line-top";
+            const verseSpan = document.createElement("span");
+            verseSpan.className = "analysis-verse";
+            verseSpan.textContent = `第 ${lineItem.line_number} 句：${lineItem.text}`;
+            topRow.appendChild(verseSpan);
+            li.appendChild(topRow);
+
+            const meaningRow = document.createElement("p");
+            meaningRow.className = "analysis-detail-row";
+            const meaningTag = document.createElement("span");
+            meaningTag.className = "analysis-detail-tag";
+            meaningTag.textContent = "画面释义：";
+            meaningRow.appendChild(meaningTag);
+            meaningRow.appendChild(document.createTextNode(lineItem.meaning || ""));
+            li.appendChild(meaningRow);
+
+            const anchorRow = document.createElement("p");
+            anchorRow.className = "analysis-detail-row";
+            const anchorTag = document.createElement("span");
+            anchorTag.className = "analysis-detail-tag";
+            anchorTag.textContent = "记忆锚点：";
+            anchorRow.appendChild(anchorTag);
+            anchorRow.appendChild(document.createTextNode(lineItem.memory_anchor || ""));
+            li.appendChild(anchorRow);
+
+            ol.appendChild(li);
+        }
+        panelEl.appendChild(ol);
+    }
+
+    async function triggerStatsPoemAnalysis(item, forceRefresh = false) {
+        const currentState = statsAnalysisState.get(item.poem_id);
+        if (currentState && currentState.status === "loading") {
+            return;
+        }
+
+        if (!forceRefresh && statsAnalysisCache.has(item.poem_id)) {
+            const cached = Object.assign({}, statsAnalysisCache.get(item.poem_id), { cached: true });
+            statsAnalysisState.set(item.poem_id, { status: "loaded", data: cached });
+            if (lastStatsData) {
+                renderStats(lastStatsData);
+            }
+            return;
+        }
+
+        statsAnalysisState.set(item.poem_id, {
+            status: "loading",
+            forceRefresh: Boolean(forceRefresh),
+        });
+        if (lastStatsData) {
+            renderStats(lastStatsData);
+        }
+
+        try {
+            const payload = { force_refresh: Boolean(forceRefresh) };
+            if (currentPoem && currentPoem.round_id) {
+                payload.active_round_id = currentPoem.round_id;
+            }
+            const response = await fetch(`/api/poems/${item.poem_id}/analysis`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload),
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                throw new Error(data.error || `HTTP ${response.status}`);
+            }
+
+            statsAnalysisCache.set(item.poem_id, data);
+            statsAnalysisState.set(item.poem_id, { status: "loaded", data });
+            item.has_analysis = true;
+            if (lastStatsData) {
+                renderStats(lastStatsData);
+            }
+        } catch (err) {
+            statsAnalysisState.set(item.poem_id, {
+                status: "error",
+                error: err.message || "获取逐句剖析失败，请重试。",
+            });
+            if (lastStatsData) {
+                renderStats(lastStatsData);
+            }
+        }
+    }
+
+    function createStatsAnalysisRow(item) {
+        const detailTr = document.createElement("tr");
+        detailTr.className = "stats-analysis-row";
+        detailTr.dataset.poemId = String(item.poem_id);
+
+        const td = document.createElement("td");
+        td.colSpan = 5;
+
+        const panelEl = document.createElement("div");
+        panelEl.className = "analysis-box stats-analysis-panel";
+
+        const state = statsAnalysisState.get(item.poem_id);
+        if (state && state.status === "loaded" && state.data) {
+            populateStatsAnalysisPanel(panelEl, item, state.data);
+        } else if (state && state.status === "error") {
+            const statusDiv = document.createElement("div");
+            statusDiv.className = "analysis-status error";
+            statusDiv.textContent = `${state.error} `;
+            const retryBtn = document.createElement("button");
+            retryBtn.type = "button";
+            retryBtn.className = "btn-link";
+            retryBtn.textContent = "点击重试";
+            retryBtn.addEventListener("click", () => {
+                triggerStatsPoemAnalysis(item, false);
+            });
+            statusDiv.appendChild(retryBtn);
+            panelEl.appendChild(statusDiv);
+        } else {
+            const statusDiv = document.createElement("div");
+            statusDiv.className = "analysis-status";
+            statusDiv.textContent = state && state.forceRefresh
+                ? "正在调用 Kimi 重新生成逐句剖析解读，请稍候…"
+                : "正在加载逐句剖析解读（首次生成约需数秒，生成后将自动缓存）…";
+            panelEl.appendChild(statusDiv);
+        }
+
+        td.appendChild(panelEl);
+        detailTr.appendChild(td);
+        return detailTr;
+    }
+
     function renderStats(data) {
+        lastStatsData = data;
         const s = data.summary || {};
         if (statsSummaryTextEl) {
             if (s.attempt_count > 0) {
@@ -581,6 +809,7 @@
                 <th>背诵次数</th>
                 <th>平均正确率 (B)</th>
                 <th>累计字数正确率 (A)</th>
+                <th>逐句剖析</th>
             `;
         } else if (currentGroupBy === "author") {
             statsTableHeadRow.innerHTML = `
@@ -600,8 +829,9 @@
             `;
         }
 
-        const items = data.items || [];
-        const colSpan = currentGroupBy === "poem" ? 4 : 5;
+        const rawItems = data.items || [];
+        const items = sortStatsItems(rawItems);
+        const colSpan = 5;
         if (items.length === 0) {
             statsTableBody.innerHTML = `<tr><td colspan="${colSpan}" class="stats-empty">暂无符合条件的背诵记录</td></tr>`;
             return;
@@ -619,12 +849,71 @@
                 : "0 次";
 
             if (currentGroupBy === "poem") {
-                tr.innerHTML = `
-                    <td>${item.header} <span class="accuracy-secondary">(${item.char_count}字)</span></td>
-                    <td>${attemptText}</td>
-                    <td class="accuracy-primary">${avgAccText}</td>
-                    <td class="accuracy-secondary">${charAccText}</td>
-                `;
+                const tdHeader = document.createElement("td");
+                tdHeader.textContent = `${item.header} `;
+                const charSpan = document.createElement("span");
+                charSpan.className = "accuracy-secondary";
+                charSpan.textContent = `(${item.char_count}字)`;
+                tdHeader.appendChild(charSpan);
+
+                const tdAttempt = document.createElement("td");
+                tdAttempt.textContent = attemptText;
+
+                const tdAvg = document.createElement("td");
+                tdAvg.className = "accuracy-primary";
+                tdAvg.textContent = avgAccText;
+
+                const tdChar = document.createElement("td");
+                tdChar.className = "accuracy-secondary";
+                tdChar.textContent = charAccText;
+
+                const tdAction = document.createElement("td");
+                const actionBtn = document.createElement("button");
+                actionBtn.type = "button";
+
+                const isActiveUnsubmitted = Boolean(
+                    currentPoem && !hasSubmitted && item.poem_id === currentPoem.id
+                );
+                const isExpanded = !isActiveUnsubmitted && expandedStatsPoemId === item.poem_id;
+
+                actionBtn.className = `btn-table-analysis${item.has_analysis ? " cached" : ""}`;
+                if (isActiveUnsubmitted) {
+                    actionBtn.disabled = true;
+                    actionBtn.textContent = "背诵中";
+                    actionBtn.title = "当前正在上方背诵此诗，请先提交核对后再查看剖析";
+                } else {
+                    actionBtn.textContent = isExpanded
+                        ? "收起剖析"
+                        : item.has_analysis
+                        ? "查看剖析"
+                        : "逐句剖析";
+                    actionBtn.addEventListener("click", () => {
+                        if (expandedStatsPoemId === item.poem_id) {
+                            expandedStatsPoemId = null;
+                            renderStats(lastStatsData);
+                        } else {
+                            expandedStatsPoemId = item.poem_id;
+                            const st = statsAnalysisState.get(item.poem_id);
+                            if (st && st.status === "loaded") {
+                                renderStats(lastStatsData);
+                            } else {
+                                triggerStatsPoemAnalysis(item, false);
+                            }
+                        }
+                    });
+                }
+                tdAction.appendChild(actionBtn);
+
+                tr.appendChild(tdHeader);
+                tr.appendChild(tdAttempt);
+                tr.appendChild(tdAvg);
+                tr.appendChild(tdChar);
+                tr.appendChild(tdAction);
+                statsTableBody.appendChild(tr);
+
+                if (isExpanded) {
+                    statsTableBody.appendChild(createStatsAnalysisRow(item));
+                }
             } else if (currentGroupBy === "author") {
                 const label = item.dynasty ? `【${item.dynasty}】${item.key}` : item.key;
                 tr.innerHTML = `
@@ -634,6 +923,7 @@
                     <td class="accuracy-primary">${avgAccText}</td>
                     <td class="accuracy-secondary">${charAccText}</td>
                 `;
+                statsTableBody.appendChild(tr);
             } else {
                 tr.innerHTML = `
                     <td>${item.key}</td>
@@ -642,20 +932,31 @@
                     <td class="accuracy-primary">${avgAccText}</td>
                     <td class="accuracy-secondary">${charAccText}</td>
                 `;
+                statsTableBody.appendChild(tr);
             }
-            statsTableBody.appendChild(tr);
         }
     }
 
     for (const tab of statsTabs) {
         tab.addEventListener("click", () => {
             currentGroupBy = tab.dataset.groupBy || "poem";
+            expandedStatsPoemId = null;
             for (const t of statsTabs) {
                 const isActive = t === tab;
                 t.classList.toggle("active", isActive);
                 t.setAttribute("aria-selected", isActive ? "true" : "false");
             }
             loadStats();
+        });
+    }
+
+    if (statsSortSelect) {
+        statsSortSelect.addEventListener("change", () => {
+            if (lastStatsData) {
+                renderStats(lastStatsData);
+            } else {
+                loadStats();
+            }
         });
     }
 
