@@ -1,4 +1,5 @@
 from collections import OrderedDict
+import hmac
 import os
 from pathlib import Path
 import time
@@ -28,9 +29,37 @@ def create_app(
     db_path: Optional[str | Path] = None,
     stats_store: Optional[StatsStore] = None,
     analyzer: Optional[PoemAnalyzer] = None,
+    auth_user: Optional[str] = None,
+    auth_password: Optional[str] = None,
 ) -> Flask:
     """Flask application factory."""
     app = Flask(__name__)
+
+    resolved_auth_user = (
+        auth_user if auth_user is not None else os.environ.get("POEM_RECITER_USER", "poem")
+    ).strip() or "poem"
+    resolved_auth_password = (
+        auth_password if auth_password is not None else os.environ.get("POEM_RECITER_PASSWORD", "")
+    ).strip()
+
+    @app.before_request
+    def require_basic_auth():
+        if not resolved_auth_password or request.path == "/api/health":
+            return None
+        auth = request.authorization
+        if (
+            auth is not None
+            and auth.type == "basic"
+            and auth.username is not None
+            and auth.password is not None
+            and hmac.compare_digest(auth.username.encode("utf-8"), resolved_auth_user.encode("utf-8"))
+            and hmac.compare_digest(auth.password.encode("utf-8"), resolved_auth_password.encode("utf-8"))
+        ):
+            return None
+        response = jsonify({"error": "需要登录后访问 PoemReciter。"})
+        response.status_code = 401
+        response.headers["WWW-Authenticate"] = 'Basic realm="PoemReciter", charset="UTF-8"'
+        return response
 
     if repository is None:
         resolved_path = poems_path or os.environ.get("POEMS_FILE_PATH", DEFAULT_POEMS_PATH)

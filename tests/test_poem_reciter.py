@@ -1,3 +1,4 @@
+import base64
 import json
 from pathlib import Path
 import random
@@ -322,6 +323,36 @@ class TestFlaskApp(unittest.TestCase):
             json={"active_round_id": next_round_id},
         )
         self.assertEqual(from_stats_blocked.status_code, 403)
+
+    def test_basic_auth_when_password_configured(self):
+        app = create_app(poems_path=POEMS_FILE, auth_user="poem", auth_password="secret")
+        app.config["TESTING"] = True
+        client = app.test_client()
+
+        # Health endpoint stays open for Docker HEALTHCHECK
+        self.assertEqual(client.get("/api/health").status_code, 200)
+
+        # Unauthenticated requests are rejected with WWW-Authenticate
+        for path in ("/", "/api/poems/random"):
+            resp = client.get(path)
+            self.assertEqual(resp.status_code, 401)
+            self.assertIn("Basic", resp.headers.get("WWW-Authenticate", ""))
+
+        def _basic_header(user: str, password: str) -> dict[str, str]:
+            token = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+            return {"Authorization": f"Basic {token}"}
+
+        # Wrong credentials (including non-ASCII) are rejected
+        self.assertEqual(client.get("/", headers=_basic_header("poem", "wrong")).status_code, 401)
+        self.assertEqual(client.get("/", headers=_basic_header("other", "secret")).status_code, 401)
+        self.assertEqual(client.get("/", headers=_basic_header("poem", "错误密码")).status_code, 401)
+
+        # Valid credentials succeed
+        self.assertEqual(client.get("/", headers=_basic_header("poem", "secret")).status_code, 200)
+        self.assertEqual(
+            client.get("/api/poems/random", headers=_basic_header("poem", "secret")).status_code,
+            200,
+        )
 
 
 class TestKimiPoemAnalyzer(unittest.TestCase):

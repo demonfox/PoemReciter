@@ -34,10 +34,11 @@ python3 PoemReciter.py
 ## Run with Docker (Local or GCP VM)
 
 ```bash
+cp .env.example .env   # 填入 KIMI_API_KEY；公网部署请设置 POEM_RECITER_PASSWORD
 docker compose up -d --build
 ```
 
-By default, the container exposes port `8000` (`http://localhost:8000`). You can override the host port via `HOST_PORT`:
+By default, the container exposes host port `8083` (`http://localhost:8083`, mapped to container port `8000`). You can override the host port via `HOST_PORT` in `.env` or the environment:
 
 ```bash
 HOST_PORT=5001 docker compose up -d --build

@@ -2,10 +2,15 @@ __pycache__/
 *.py[cod]
 .git/
 .gitignore
+.env
+.env.*
 .venv/
+.venv-intel/
 venv/
 .DS_Store
 .pytest_cache/
+data/
 tests/
 README.md
+docker-compose.yml
 
