@@ -13,8 +13,13 @@ COPY Poems ./Poems
 COPY PoemReciter.py wsgi.py ./
 COPY poem_reciter ./poem_reciter
 
-RUN mkdir -p /app/data && useradd --create-home appuser && chown -R appuser:appuser /app
-USER appuser
+ARG APP_UID=1000
+ARG APP_GID=1000
+RUN mkdir -p /app/data \
+    && groupadd --gid "${APP_GID}" yuanyuanyu \
+    && useradd --no-log-init --uid "${APP_UID}" --gid "${APP_GID}" --create-home yuanyuanyu \
+    && chown -R yuanyuanyu:yuanyuanyu /app
+USER yuanyuanyu
 
 EXPOSE 8000
 
